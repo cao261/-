@@ -5429,6 +5429,8 @@ WebSocket 连上 → `Page.navigate` → `Runtime.evaluate` 取 `outerHTML`。
 | `87e6482` | **全代码库审计落地**：P0 5 项 + P1 12 项（后端流水线 / 前端浮层 / 模型层 / 替换版排版） |
 | `70c25ba` | 该轮的**行为级护栏**（浮层渲染 / vault 清单 / 真机画布脚本）+ 对齐 5 个被波及的旧探针 + 文档 |
 | `94bbfdd` | **P0 补修**：生成物判据收敛到 `app._is_replaced_output_pdf()`，三个扫描点全走它；护栏改真打端点（§4.146~4.147）|
+| `0e74e45` | **前后端模块化拆分**：前端拆 19 个 ES 模块（`index.html` 12678→830 行）+ 后端抽 `routers/workbench.py`/`services/vault_index.py`/`core/` + 40 个探针搬到 `tools/diag`+`tools/live`（30461 那台推的）|
+| `2d4d710` | **25353 本机适配**：渲染护栏加 **CDP 第三条回退**（Edge 158 的 `--dump-dom` stdout 恒为 0）+ `build_apk.ps1` **签名密钥闸门**（缺 `.jks` 默认拒绝）+ 真机验证 ES 模块前端的新脚本（§4.148~4.151）|
 ---
 
 ## 8. 已排除的方案：把项目「转成 MiniMax Code 云端项目」（查清后 pass）
