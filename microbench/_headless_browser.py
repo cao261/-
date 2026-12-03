@@ -26,11 +26,30 @@
 
 ⚠ 回退**不依赖 playwright 这个 pip 包**（只用它的浏览器缓存目录）：
    对方设备上没装 playwright 时，回退自动失效 → 行为跟今天完全一样。
+
+**第三条回退：CDP（2026-11-27 加，设备 25353 实测）**
+   本机（25353）的系统 Edge 158 是**新版本**，`--headless --dump-dom`
+   **stdout 恒为 0**：进程起得来（连 `--user-data-dir` 都写出了 lockfile），
+   就是不往 stdout 吐 DOM —— 7 种参数组合（`--headless=new` / `--headless` /
+   `--headless=old` × 带不带 `--user-data-dir` / `--no-first-run` …）全试过，
+   全部 rc=0 且输出为空。
+   → 9 个渲染护栏（`_test_*_render.py` / `_test_readpos_resume.py` …）集体失效。
+   → 改走 **CDP（Chrome DevTools 协议）**：起浏览器 + `--remote-debugging-port=0`
+   → 读 `DevToolsActivePort` 拿端口 → WebSocket 连上 → `Page.navigate`
+   → `Runtime.evaluate` 取 `document.documentElement.outerHTML`。
+   实测本机 Edge 158 **可用**（2.2s，JS 执行过的 DOM 一字不差）。
+   ⚠ CDP 这条依赖 `websocket-client`（本机已装）；**没装就跳过这条回退**，
+     不会让情况变坏（前面的 exe+flag 组合照旧试）。
 """
 from __future__ import annotations
 
+import json
 import os
+import shutil
 import subprocess
+import tempfile
+import time
+import urllib.request
 from pathlib import Path
 
 # 系统浏览器候选（跟各探针脚本里原有的 EDGE_CANDIDATES 一致）
@@ -92,6 +111,156 @@ def find_playwright_chromium() -> str | None:
 
 
 _WORKING_PAIR: tuple[str, str] | None = None
+_WORKING_CDP_EXE: str | None = None
+
+
+# ---------------------------------------------------------------------------
+# 第三条回退：CDP（DevTools 协议）取 DOM
+# ---------------------------------------------------------------------------
+
+def _wait_devtools_port(user_data_dir: Path, timeout: float = 30.0) -> int | None:
+    """等 Edge 把实际调试端口写进 `DevToolsActivePort`（用端口 0 让它自己挑，避免撞端口）。"""
+    f = user_data_dir / "DevToolsActivePort"
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        try:
+            if f.is_file():
+                lines = f.read_text(encoding="utf-8", errors="replace").splitlines()
+                if lines and lines[0].strip().isdigit():
+                    return int(lines[0].strip())
+        except OSError:
+            pass
+        time.sleep(0.2)
+    return None
+
+
+def _cdp_dump_dom(html_path: Path, *, exe: str, window_size: str = "1400,1000",
+                  virtual_time_budget: int = 3000, timeout: int = 120) -> str:
+    """用 CDP 驱动浏览器渲染并取回最终 DOM 文本。
+
+    与 `--dump-dom` 的产物等价（都是渲染后的 `outerHTML` 序列化），
+    差别只在驱动方式 —— 新版 Edge 的 `--dump-dom` 不吐输出，CDP 照常可用。
+    """
+    import websocket  # websocket-client（缺了就让调用方跳过这条回退）
+
+    udd = Path(tempfile.mkdtemp(prefix="mb_cdp_"))
+    cmd = [
+        exe, "--headless=new", "--disable-gpu", "--no-sandbox",
+        "--remote-debugging-port=0", f"--user-data-dir={udd}",
+        "--no-first-run", "--no-default-browser-check", "--disable-extensions",
+        f"--window-size={window_size}",
+        "about:blank",
+    ]
+    proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    ws = None
+    try:
+        port = _wait_devtools_port(udd, timeout=min(float(timeout), 30.0))
+        if not port:
+            raise RuntimeError("DevToolsActivePort 没出现（浏览器没开 CDP 端口）")
+
+        ws_url = None
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            try:
+                raw = urllib.request.urlopen(
+                    f"http://127.0.0.1:{port}/json/list", timeout=8).read()
+                tabs = json.loads(raw.decode("utf-8", "replace"))
+                pages = [t for t in tabs if t.get("type") == "page"]
+                if pages:
+                    ws_url = pages[0].get("webSocketDebuggerUrl")
+                    break
+            except Exception:
+                pass
+            time.sleep(0.3)
+        if not ws_url:
+            raise RuntimeError("拿不到 page 的 webSocketDebuggerUrl")
+
+        ws = websocket.create_connection(ws_url, timeout=timeout)
+        seq = [0]
+        buf: list[dict] = []
+
+        def _cmd(method: str, params: dict | None = None) -> dict:
+            seq[0] += 1
+            i = seq[0]
+            ws.send(json.dumps({"id": i, "method": method, "params": params or {}}))
+            while True:
+                msg = buf.pop(0) if buf else json.loads(ws.recv())
+                if msg.get("id") == i:
+                    if "error" in msg:
+                        raise RuntimeError(f"{method} 报错: {msg['error']}")
+                    return msg.get("result") or {}
+                # 事件类消息留着（等事件的逻辑要从这里取）
+
+        def _wait_event(method: str, wait_s: float) -> bool:
+            t0 = time.time()
+            while time.time() - t0 < wait_s:
+                for m in list(buf):
+                    if m.get("method") == method:
+                        buf.remove(m)
+                        return True
+                try:
+                    ws.settimeout(max(0.3, wait_s - (time.time() - t0)))
+                    buf.append(json.loads(ws.recv()))
+                except Exception:
+                    pass
+            return False
+
+        _cmd("Page.enable")
+        _cmd("Runtime.enable")
+        _cmd("Page.navigate", {"url": html_path.resolve().as_uri()})
+
+        # `--virtual-time-budget` 的语义是「快进页面的虚拟时钟」，
+        # 页面里的 setTimeout 才能立刻跑完。CDP 下没有这个命令行开关，
+        # 用 Emulation.setVirtualTimePolicy 拿到等价行为（探针是 async 的，
+        # 全靠 await sleep(ms) 才推进，不快进就永远等不到结果）。
+        budget_ms = max(0, int(virtual_time_budget))
+        if budget_ms:
+            _wait_event("Page.loadEventFired", wait_s=min(budget_ms / 1000.0, 10.0))
+            try:
+                _cmd("Emulation.setVirtualTimePolicy", {
+                    "policy": "advance",
+                    "budget": budget_ms,
+                    "waitForNavigation": False,
+                    "maxVirtualTimeTaskStarvationCount": 100,
+                })
+            except Exception:
+                pass
+            _wait_event("Emulation.virtualTimeBudgetExpired", wait_s=20.0)
+        else:
+            _wait_event("Page.loadEventFired", wait_s=10.0)
+        time.sleep(0.2)
+
+        out = _cmd("Runtime.evaluate", {
+            "expression": "document.documentElement.outerHTML",
+            "returnByValue": True})
+        dom = (out.get("result") or {}).get("value") or ""
+        if not dom.strip():
+            raise RuntimeError("CDP 取回的 DOM 是空的")
+        return dom
+    finally:
+        if ws is not None:
+            try:
+                ws.close()
+            except Exception:
+                pass
+        try:
+            proc.terminate()
+            proc.wait(timeout=8)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+        shutil.rmtree(udd, ignore_errors=True)
+
+
+def _has_websocket_client() -> bool:
+    """CDP 回退需要 websocket-client；没装就安静地跳过这条回退。"""
+    try:
+        import websocket  # noqa: F401
+    except Exception:
+        return False
+    return True
 
 
 def dump_dom(html_path: Path, *, browser: str | None = None,
@@ -101,9 +270,11 @@ def dump_dom(html_path: Path, *, browser: str | None = None,
 
     优先使用缓存的可用 `(exe, flag)` 组合；若无缓存，依次尝试：
     Playwright Chromium（专为 headless 优化，无系统 Edge 16s 卡顿）→ 系统浏览器。
-    **返回空字符串视为失败**，继续试下一个；全都不行才抛错。
+    **返回空字符串视为失败**，继续试下一个；
+    全都吐不出东西时再走 **CDP**（新版 Edge 的 `--dump-dom` 不吐输出时的兜底）；
+    真的一条路都走不通才抛错。
     """
-    global _WORKING_PAIR
+    global _WORKING_PAIR, _WORKING_CDP_EXE
     html_path = Path(html_path)
     uri = html_path.resolve().as_uri()
     candidates: list[str] = []
@@ -153,6 +324,26 @@ def dump_dom(html_path: Path, *, browser: str | None = None,
             _WORKING_PAIR = (exe, headless_flag)
             return dom
         tried.append(f"{exe} {headless_flag}: 无输出")
+
+    # ---- 第三条回退：CDP（新版 Edge 的 --dump-dom 吐不出东西时）----
+    if _has_websocket_client():
+        cdp_candidates = list(dict.fromkeys(candidates))
+        if _WORKING_CDP_EXE and _WORKING_CDP_EXE in cdp_candidates:
+            cdp_candidates.remove(_WORKING_CDP_EXE)
+            cdp_candidates.insert(0, _WORKING_CDP_EXE)   # 上次跑通的排第一
+        for exe in cdp_candidates:
+            try:
+                dom = _cdp_dump_dom(html_path, exe=exe,
+                                    window_size=window_size,
+                                    virtual_time_budget=virtual_time_budget,
+                                    timeout=timeout)
+                _WORKING_CDP_EXE = exe
+                return dom
+            except Exception as e:
+                tried.append(f"{exe} [CDP]: {e}")
+    else:
+        tried.append("[CDP]: 没装 websocket-client，跳过这条回退")
+
     raise RuntimeError("headless 浏览器都没吐出 DOM：" + "；".join(tried))
 
 

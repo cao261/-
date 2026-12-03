@@ -35,3 +35,4 @@ pywebview==6.2.1
 requests==2.34.2
 Send2Trash==2.1.0
 uvicorn==0.54.0
+websocket-client==1.9.2

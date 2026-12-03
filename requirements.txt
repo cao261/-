@@ -48,6 +48,13 @@ send2trash>=1.8.0
 # 缺失不影响 Web 版 (start_workbench.bat), 仅桌面模式不可用。
 pywebview>=4.0
 
+# headless 渲染护栏的**第三条回退**(microbench/_headless_browser.py):
+#   新版 Edge (本机 25353 实测 158.0.4370.45) 的 `--headless --dump-dom`
+#   **stdout 恒为 0** —— 9 个渲染护栏会集体失效。
+#   → 改走 CDP (Chrome DevTools 协议): 起浏览器 + WebSocket 驱动取回渲染后的 DOM。
+# 缺它不会让情况变坏(前面的 exe+flag 回退照旧), 但本机的渲染护栏会集体变红。
+websocket-client>=1.6
+
 # 可选加速器: plot_compare 的图表数字化在有 numpy 时走向量化路径
 # (4000x3000 图从 ~3.8s 降到 ~0.2s), 缺失时自动回退到纯 Pillow 实现。
 numpy>=1.24.0

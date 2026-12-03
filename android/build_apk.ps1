@@ -22,7 +22,12 @@ param(
     [string]$BuildTools = "35.0.1",
     # 构建暂存目录。必须是**纯 ASCII 路径** —— aapt2 是原生 Windows 程序,
     # 用 ANSI 打开路径, 工作区里带中文就报「系统找不到指定的文件」。
-    [string]$Stage = "D:\Android\mbbuild"
+    [string]$Stage = "D:\Android\mbbuild",
+    # ⚠ 缺签名密钥时**默认直接失败**,绝不悄悄生成新密钥。
+    #    自动生成会让证书变了 -> Android 拒绝覆盖安装 -> 平板必须卸载重装
+    #    -> 本地笔记/批注/同步状态全丢(见 android/SIGNING.md)。
+    #    确实要换证书才加 -AllowNewKey,并按 SIGNING.md §6 更新指纹。
+    [switch]$AllowNewKey
 )
 
 $ErrorActionPreference = "Stop"
@@ -35,6 +40,35 @@ $KeyStore = Join-Path $Root "microbench-tablet.jks"
 $KeyPass = "microbench2026"
 
 function Step($m) { Write-Host "`n=== $m ===" -ForegroundColor Cyan }
+
+# ---------------------------------------------------------------------
+# 签名密钥闸门（**先于一切构建动作** —— 缺钥匙就别开工）
+#
+# 为什么单独提出来：密钥不在本机时，构建会一路走到签名那步才炸，
+# 中间已经编译出一堆临时产物；而且「自动生成一把新钥匙」这条路
+# 一旦走通，**平板就再也盖不上了**（证书变了 -> Android 拒绝覆盖安装
+# -> 只能卸载重装 -> 本地笔记/批注/同步状态全丢，见 android/SIGNING.md）。
+#
+# → 缺密钥时**默认直接停下**；确实要换证书才显式加 -AllowNewKey。
+if (-not (Test-Path $KeyStore)) {
+    if (-not $AllowNewKey) {
+        $msg = @(
+            "缺少签名密钥: $KeyStore",
+            "",
+            "**拒绝自动生成新密钥** —— 新证书会让平板无法覆盖安装;",
+            "卸载重装会丢掉本地笔记/批注/同步状态(见 android/SIGNING.md)。",
+            "",
+            "· 这台机器上没有原来那把钥匙 -> 从备份拷回 microbench-tablet.jks 再构建",
+            "· 确实要换新证书 -> 显式加 -AllowNewKey,并按 SIGNING.md §6 更新指纹",
+            "· 只是想同步代码,不打 APK -> 用 auto_sync.py --no-apk"
+            # ⚠ 最后一项**不能带尾随逗号** —— PowerShell 的 @( ) 数组字面量不接受
+            #   尾随逗号，会报 "Missing expression after ','"（坑：§4.149）
+        ) -join "`n"
+        throw $msg
+    }
+    Write-Host "  !! 显式指定 -AllowNewKey: 生成**新**签名密钥" -ForegroundColor Red
+    Write-Host "     平板必须卸载重装才能装上,本地笔记/批注会丢(见 SIGNING.md)" -ForegroundColor Red
+}
 
 # ---------------------------------------------------------------------
 Step "准备"
@@ -132,7 +166,8 @@ if ($LASTEXITCODE -ne 0) { throw "zipalign 失败" }
 # 8) 签名
 Step "签名"
 if (-not (Test-Path $KeyStore)) {
-    Write-Host "  首次构建: 生成签名密钥"
+    # 走到这里说明开头那道闸门已确认 -AllowNewKey（否则早就 throw 了）
+    Write-Host "  生成签名密钥（-AllowNewKey，新证书）"
     & "$Jdk\bin\keytool.exe" -genkeypair -v `
         -keystore $KeyStore -alias microbench `
         -keyalg RSA -keysize 2048 -validity 10950 `

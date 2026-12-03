@@ -7,7 +7,30 @@
 ## 阅读顺序（按你的角色选）
 
 ### 谁都要看（本轮新增的几份）
-0. **[`HANDOFF_2026-11-25-CODEBASE-AUDIT-UPGRADE.md`](HANDOFF_2026-11-25-CODEBASE-AUDIT-UPGRADE.md)** ← **最新，先看这份**
+0. **[`HANDOFF_2026-11-27-REMOTE-SYNC-AND-LOCAL-ADAPT.md`](HANDOFF_2026-11-27-REMOTE-SYNC-AND-LOCAL-ADAPT.md)** ← **最新，先看这份**
+   **同步远端 8 笔提交 + 25353 本机适配**（用户：「检验远端有没有新的提交，然后同步所有新的提交，
+   合并一下和本机适配一下」）：
+   ① **远端确实有 8 笔新提交**（`965e4b9..0e74e45`）—— 前端拆 ES 模块（19 个文件）+
+      后端抽 `routers/`/`services/`/`core/` + 24 个 async 端点改同步 + 40 个探针搬到 `tools/`；
+      本机工作区干净 → **零冲突快进合并**，本地一行没丢；
+   ② **9 个渲染护栏在本机全灭**（Edge 158 的 `--headless --dump-dom` **stdout 恒为 0**，
+      7 种参数组合全试过）→ `microbench/_headless_browser.py` 加**第三条回退 CDP**
+      （`--remote-debugging-port=0` → `DevToolsActivePort` → WebSocket → `Runtime.evaluate`），
+      ⚠ 必须补两点：`--virtual-time-budget` 要用 `Emulation.setVirtualTimePolicy` 还原
+      （探针全是 `await sleep`）、CDP 的**事件消息不能丢** → 护栏 **9 passed** ✅；
+   ③ 顺带把本机缺的补齐：装 `playwright` + 下 Chromium（npmmirror 镜像），
+      现在本机与 30461 **三条路径齐备**；依赖 `websocket-client` 已登记；
+   ④ **构建脚本加签名密钥闸门**：`android/build_apk.ps1` 缺 `.jks` 时**默认直接拒绝**
+      （不再自动生成新钥匙 → 证书变了 → 平板必须卸载重装 → 本地笔记全丢），
+      要换证书才显式 `-AllowNewKey`；
+   ⑤ **AGENTS.md 的过期路径**：远端把探针搬去 `tools/diag` + `tools/live`，
+      文档里还写着 `microbench/_live_ui_test.py` → 已改 3 处 + 补「前端已拆 ES 模块」的定位说明；
+   ⑥ **新增真机探针** `tools/live/_live_frontend_modules_test.py`：
+      CDP 驱动真实 Edge 验证 ES 模块前端（JS 异常 / 资源 404 / 看板四格真数字 / 截图）
+      → 实测 **19 模块 + 5 样式表全加载、零异常、看板 27/136/24/3**；
+   ⑦ 坑记在 **AGENTS.md §4.148~4.151**；
+   ⑧ ⚠ **平板/APK 仍只能在 30461 打**（25353 没有 `.jks`），见该文档 §4。
+0. **[`HANDOFF_2026-11-25-CODEBASE-AUDIT-UPGRADE.md`](HANDOFF_2026-11-25-CODEBASE-AUDIT-UPGRADE.md)** ← 上一轮
    **全代码库深度审计 + 全量升级**（用户：「按照这个报告来修改」）：把一份审计蓝图
    落成可执行的改动 —— P0 修 5 条、P1 修 12 条、新增 2 套行为级护栏、测试提速一半、
    **平板/APK 冻结解除**：

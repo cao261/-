@@ -13,6 +13,31 @@
 > 两台设备（25353 / 30461）之间**没有会话通道**（`session send` 只能投本机会话），
 > 交接一律走仓库：对方 `git pull` 就能拿到（`auto_sync.py` 每 2 小时也会自动同步，§4.19）。
 >
+> 📌 **2026-11-27「同步远端 8 笔提交 + 25353 本机适配」那一轮**（用户：
+>    「检验远端有没有新的提交，然后同步所有新的提交，合并一下和你这个本机适配一下」）：
+>    ① **远端确实有 8 笔新提交**（`965e4b9..0e74e45`：前端拆 ES 模块 + 后端抽
+>       `routers/`/`services/`/`core/` + 40 个探针搬家 `tools/`）→ 本机工作区干净
+>       → **零冲突快进合并**，本地一行没丢；
+>    ② **9 个渲染护栏在本机全灭**（Edge 158 的 `--headless --dump-dom` **stdout 恒为 0**，
+>       7 种参数组合全试过；`ms-playwright/` 只有 `.links`）→ `_headless_browser.py`
+>       加**第三条回退 CDP**（`--remote-debugging-port=0` → `DevToolsActivePort` →
+>       WebSocket → `Runtime.evaluate`）→ 护栏 **9 passed**；
+>       ⚠ 两处必补：`--virtual-time-budget` 要用 `Emulation.setVirtualTimePolicy` 还原
+>       （探针全是 `await sleep`）、**CDP 的事件消息不能丢**（坑记 **§4.150**）；
+>       顺带把本机缺的 playwright + Chromium 补上（npmmirror 镜像），三条路径齐备；
+>    ③ **`android/build_apk.ps1` 加签名密钥闸门**：缺 `.jks` 时**默认直接拒绝**
+>       （原来会自动生成新钥匙 → 证书变了 → 平板必须卸载重装 → 本地笔记全丢）；
+>       要换证书才显式 `-AllowNewKey`（坑记 **§4.151**）；
+>    ④ **AGENTS.md 的过期路径**：远端把探针搬去 `tools/diag` + `tools/live`，
+>       文档里还写着 `microbench/_live_ui_test.py` → 改 3 处 + 补「前端已拆 ES 模块」
+>       的定位说明（§0 / §3）；
+>    ⑤ **新增真机探针** `tools/live/_live_frontend_modules_test.py`：
+>       真实浏览器验证 ES 模块前端（JS 异常 / 资源 404 / 看板四格真数字 / 截图）
+>       → **19 模块 + 5 样式表全加载、零异常、看板 27/136/24/3**；
+>    ⑥ **全量测试 1860 passed / 8 skipped / 0 failed**（合并后基线是
+>       1850 passed / **9 failed** / 9 skipped —— 总数 1868 与远端一致，差异全是
+>       本机 Edge 的 headless 问题）；坑记 **§4.148~4.151**。
+>    交接文档：[`docs/HANDOFF_2026-11-27-REMOTE-SYNC-AND-LOCAL-ADAPT.md`](docs/HANDOFF_2026-11-27-REMOTE-SYNC-AND-LOCAL-ADAPT.md)。
 > 📌 **2026-11-25「全代码库深度审计 + 全量升级」那一轮**（用户：
 >    「按照这个报告来修改」——把一份审计蓝图变成可执行的改动）：
 >    ① **先取证再动手**：报告里的每条缺陷都先在代码里坐实（读源码 + 跑复现），
@@ -286,7 +311,7 @@
 > 已修（并排与否改由 JS 按**容器实际可用宽**决定，两端统一，§4.88），
 > 两端护栏补了「译文列最小可读宽度 / 不超容器」断言；
 > ⚠ 以后改**布局类**代码，必须跑真实前端
-> （`microbench/_live_ui_test.py` / `microbench/_live_tablet_test.py`），不能只看断言。
+> （`tools/live/_live_ui_test.py` / `tools/live/_live_tablet_test.py`），不能只看断言。
 > 桌面端的**专注模式**是
 > [`docs/HANDOFF_2026-10-27-ZEN-FOCUS-MODE.md`](docs/HANDOFF_2026-10-27-ZEN-FOCUS-MODE.md)
 > （屏幕只留「论文页 + 译文页」——
@@ -312,8 +337,9 @@
 | 仓库根 | `E:\zaiwu\个人工作台`（**它同时是 vault 根**） |
 | 服务 | `python -m uvicorn microbench.app:app --host 127.0.0.1 --port 5000` |
 | 启动 | **桌面应用**：双击 `MicroBench Desktop.bat`（= 桌面快捷方式「MicroBench 工作台」）→ 独立原生窗口，不走浏览器<br>**网页版**：双击 `start_workbench.bat`（= 快捷方式「MicroBench 网页版」）→ 服务 + 默认浏览器 |
-| 前端 | **单文件** `microbench/static/index.html`（CSS+JS 全在里面，~7900 行） |
-| 后端 | `microbench/app.py`（API 全部在一个文件里，~4000 行） |
+| 前端 | **已拆 ES 模块**：`microbench/static/index.html`（~830 行，只放壳）+ `microbench/static/desktop/{styles,js}/`（19 个文件，按依赖拓扑加载）<br>⚠ 改前端要改 `static/desktop/` 里的模块；`microbench/_frontend_bundle.py` 能把模块拼回单份 HTML 给旧护栏切片用 |
+| 后端 | `microbench/app.py`（主路由）+ `microbench/routers/workbench.py`（检索/批量翻译）+ `microbench/services/vault_index.py`（vault 索引）+ `microbench/core/{schemas,security}.py` |
+| 工具脚本 | 诊断探针在 `tools/diag/`（33 个）、真机端到端在 `tools/live/`（7 个）；**护栏**（`_test_*.py` / `_test_*.js`）仍在 `microbench/` |
 | 抽取层 | `microbench/paper_text.py`（双栏顺序、公式保护） |
 | 模型层 | `microbench/llm.py`（MiniMax-M3 主 + Agnes 3.0 Flash 备） |
 | 同步层 | `microbench/app.py` 的 `/api/sync` + 坚果云 `我的坚果云\MicroBench同步` |
@@ -440,7 +466,7 @@ python -m pytest tests -q -m "not slow"   # 全绿（⚠ 漏了 -m 会卡在网�
 | 翻译提示词 / 清洗 / 漏译校验 | `microbench/translation.py` |
 | 模型选择 / 降级 / 思考模式 | `microbench/llm.py` |
 | API / 同步 / 批注 / 快照 | `microbench/app.py` |
-| 阅读器 UI / 首页看板 | `microbench/static/index.html`（**单文件**，注意别改崩） |
+| 阅读器 UI / 首页看板 | `microbench/static/desktop/{js,styles}/`（**已拆 ES 模块**，改代码进对应模块文件；`index.html` 只是壳） |
 | 路径安全 / 卡片模板 / vault 统计 | `microbench/generator.py` |
 | 抓论文（arXiv/DOI/Crossref） | `microbench/paper_fetcher.py` + `microbench/netutil.py` |
 | 离线/平板工作台导出 | `microbench/export_offline.py` |
@@ -3203,7 +3229,7 @@ in async functions` 一行就点破了。
 ⚠⚠ 最硬的一条验收条件是**「只加空格、不改字符」**：
    修复结果去掉所有空白后，必须与原行去掉所有空白后**逐字相同**；
    对不上就整行弃修。（这条正是为了挡住连字重复 → §4.87。）
-   护栏脚本：`microbench/_check_heal_invariant.py`
+   护栏脚本：`tools/diag/_check_heal_invariant.py`
    （输出「修复了 N 行 / 字符被改动 M 行」，M 必须恒为 0）。
 
 ### 4.85 「对照模式看不到图片/图表」的正确解法：**别把图抽出来**（2026-11-13）
@@ -3301,8 +3327,8 @@ in async functions` 一行就点破了。
 - ⚠⚠ **护栏全绿 ≠ 达成目标**。这轮五套渲染护栏全 PASS，真机实测仍抓出上面两个缺陷 ——
   因为老护栏**压根没渲染页卡布局**（它只测「译文按原文分栏」这层）。
   → 改**布局类**代码，必须用**真实前端 + 真实数据**跑一遍：
-  桌面端 `microbench/_live_ui_test.py`（Playwright 打开 `http://127.0.0.1:5000/`）、
-  平板端 `microbench/_live_tablet_test.py`（拦截 `appassets.androidplatform.net`，
+  桌面端 `tools/live/_live_ui_test.py`（Playwright 打开 `http://127.0.0.1:5000/`）、
+  平板端 `tools/live/_live_tablet_test.py`（拦截 `appassets.androidplatform.net`，
   等价于 APK 的 WebView）。**只看断言 = 没测。**
 - 探针要**带上真实样式表的全局重置**（`*{box-sizing:border-box}`）：
   少了它，量出来的宽度虚高 32px（左右 padding）→ 断言全错（为此白排查一轮）。
@@ -5189,6 +5215,87 @@ assert "未能读出" not in translation   # 兜底文案出现 = 标记已被�
 >   或者断言**兜底文案没有出现**。
 > 同型：§4.145 的「没画」≠「没占显存」——
 > **「看起来对」的那一层，往往正是被兜底掩盖的那一层。**
+
+## 4.148 工具搬家后，**文档里的路径**就是过期路径（2026-11-27）
+
+远端把 40 个探针/真机脚本从 `microbench/` 搬到 `tools/diag/`（33 个）
+与 `tools/live/`（7 个）—— 代码是 git 带过来的，**不会报错**，
+但 AGENTS.md 里还写着 `microbench/_live_ui_test.py` 这类旧路径，
+下一个 agent 照着敲命令只会得到「文件不存在」。
+
+**教训**：
+> 目录搬家要连带改**所有指向它的文字**（AGENTS.md / 交接文档 / 脚本注释）。
+> 判断某个路径还存不存在，别凭印象 —— `Test-Path` / `glob` 查一次。
+> 反过来，**护栏脚本**（`_test_*.py` / `_test_*.js`）留在 `microbench/`
+> 是有意的（它们是 `tests/` 挂进来的套件，不是工具）。
+
+## 4.149 PowerShell 的 `@( )` 数组字面量**不接受尾随逗号**（2026-11-27）
+
+写多行报错信息时用了 `@("第一行", "第二行",)` 这种写法 →
+**报 `Missing expression after ','`，而且报错行号指向数组的最后一行**
+（不是真正出问题的那行）——因为 parser 是在读到收尾 `)` 时才发现逗号后面没东西。
+
+**定位办法**（二分法，比猜快）：
+```powershell
+# 单行塞进 @() 测 → 全 OK；把所有行累加塞进去 → 立刻报错 ⇒ 是「尾随逗号」型
+$e = $null
+[System.Management.Automation.Language.Parser]::ParseInput($src, [ref]$null, [ref]$e)
+```
+注意：`ParseFile` 读无 BOM 的 UTF-8 脚本时可能按 ANSI(GBK) 解码 → 满屏假报错，
+**先用 `Get-Content -Raw -Encoding UTF8` 读成字符串再 `ParseInput`**，才是真语法检查。
+
+**教训**：
+> 报错行号**不等于**出错行。定位要靠「逐行/二分复现」，别盯着报错行反复看。
+
+## 4.150 新版 Edge 的 `--dump-dom` 会**静默吐不出东西**（2026-11-27，设备 25353）
+
+**症状**：9 个渲染护栏集体报「headless 浏览器都没吐出 DOM」，
+`--headless=new` 与 `--headless` 都试了、rc=0、stdout 长度 **0**。
+
+**实测**：Edge **158.0.4370.45**（本机 25353）上，
+7 种参数组合（`--headless=new` / `--headless` / `--headless=old`
+× 带不带 `--user-data-dir` / `--no-first-run` / `--no-default-browser-check`）
+**全部 rc=0 且输出为空**；进程其实起来了（`--user-data-dir` 里连 lockfile 都写出来了），
+就是不往 stdout 写 DOM。
+
+**修法**：加**第三条回退 —— CDP**（Chrome DevTools 协议）：
+`--remote-debugging-port=0` → 读 `DevToolsActivePort` 拿端口 →
+WebSocket 连上 → `Page.navigate` → `Runtime.evaluate` 取 `outerHTML`。
+实测本机 Edge 158 可用（2.2s，JS 执行过的 DOM 一字不差）。
+
+⚠ **两个必须补齐的点**：
+1. `--virtual-time-budget` **在 CDP 下没有对应开关** —— 它的语义是「快进页面的虚拟时钟」，
+   探针全是 `await sleep(ms)`，不快进就永远等不到结果
+   → 用 `Emulation.setVirtualTimePolicy {policy:"advance", budget:ms}` 还原；
+2. CDP 的消息**分「id 回应」和「method 事件」两类** —— 等事件的逻辑必须先把事件
+   存进缓冲，不能在等 id 时把它丢掉。
+
+**教训**：
+> 「回退链」要按**能力**排，不是按**实现**排：同一件事（取渲染后的 DOM）
+> 有三种实现（`--dump-dom` / Playwright Chromium / CDP），
+> 前一种坏了要能自动落到后一种 —— 而不是让整条护栏链一起变红。
+> 顺带：装了 playwright 的 pip 包**不等于**有浏览器二进制，
+> `ms-playwright/` 目录里只有 `.links` 时 `find_playwright_chromium()` 返回 None。
+
+## 4.151 构建脚本缺签名密钥时**必须停下**，不能悄悄生成一把新的（2026-11-27）
+
+`android/build_apk.ps1` 的原逻辑是「`.jks` 不在 → 自动 `keytool -genkeypair` 生成一把」。
+在**没有那把旧钥匙的机器上**（本机 25353 就不是），
+这会让证书变了 → Android 拒绝覆盖安装 → 平板只能卸载重装
+→ **本地笔记/批注/同步状态全丢**（§4.144 的同一颗雷）。
+
+**修法**：改成**先于一切构建动作**就检查：
+- 缺 `.jks` 且**没给** `-AllowNewKey` → **立刻 throw**（不是走到签名步才炸），
+  报错里写清三条出路：从备份拷回 / 显式 `-AllowNewKey` / `--no-apk` 只同步代码；
+- 给了 `-AllowNewKey` → 才生成，并打醒目的红色警告。
+
+**实测**（本机，无 `.jks`）：退出码 1、报错清晰、**`.jks` 没被生成** ✅。
+
+**教训**：
+> 「自动兜底」在**换证书**这种场景下是**破坏性**的 ——
+> 兜底分支必须配一个「显式开关」，并且默认关。
+> 护栏要**放在流程最前面**（fail fast），别放在第 8 步 ——
+> 放在后面意味着用户已经白干了一遍。
 
 ## 5. 通用教训（从上面提炼的原则）
 1. **先定位根因，再改代码。** 拿不准就在可疑位置加 `console.log` 探针 + 用浏览器的
